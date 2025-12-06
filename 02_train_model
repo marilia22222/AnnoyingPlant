@@ -1,0 +1,42 @@
+import cv2
+import numpy as np
+from PIL import Image
+import os
+
+# --- Ρυθμίσεις ---
+DATASET_PATH = "dataset"
+TRAINER_FILE = "trainer.yml"  # Το αρχείο του "εγκεφάλου" που θα δημιουργηθεί
+
+# --- Δημιουργία του αναγνωριστή ---
+recognizer = cv2.face.LBPHFaceRecognizer_create()
+face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+
+def get_images_and_labels(path):
+    image_paths = [os.path.join(path, f) for f in os.listdir(path)]
+    face_samples = []
+    ids = []
+
+    for image_path in image_paths:
+        # Άνοιγμα της εικόνας και μετατροπή σε grayscale
+        PIL_img = Image.open(image_path).convert('L') 
+        img_numpy = np.array(PIL_img, 'uint8')
+
+        # Πάρε το ID από το όνομα του αρχείου (π.χ., user.1.5.jpg)
+        user_id = int(os.path.split(image_path)[-1].split(".")[1])
+        
+        face_samples.append(img_numpy)
+        ids.append(user_id)
+
+    return face_samples, ids
+
+print("🧠 Εκπαιδεύεται ο αναγνωριστής... Αυτό μπορεί να πάρει λίγο χρόνο.")
+faces, ids = get_images_and_labels(DATASET_PATH)
+
+# Εκπαίδευση του μοντέλου
+recognizer.train(faces, np.array(ids))
+
+# Αποθήκευση του εκπαιδευμένου "εγκεφάλου"
+recognizer.write(TRAINER_FILE)
+
+print(f"\n✅ Ο αναγνωριστής εκπαιδεύτηκε επιτυχώς. {len(np.unique(ids))} πρόσωπα αναγνωρίστηκαν.")
+print(f"Το μοντέλο αποθηκεύτηκε στο αρχείο: {TRAINER_FILE}")
