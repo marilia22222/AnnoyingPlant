@@ -1,0 +1,193 @@
+import cv2
+import subprocess
+import time
+import os
+import RPi.GPIO as GPIO
+import random
+# ============================================================
+# GPIO SETUP (Όπως στο car1.py)
+# ============================================================
+ENA, IN1, IN2 = 17, 27, 22
+ENB, IN3, IN4 = 18, 6, 24
+SOIL_PIN = 25
+TRIG_PIN = 14
+ECHO_PIN = 15
+
+GPIO.setmode(GPIO.BCM)
+GPIO.setwarnings(False)
+
+GPIO.setup([ENA, ENB, IN1, IN2, IN3, IN4], GPIO.OUT)
+GPIO.setup(SOIL_PIN, GPIO.IN)
+GPIO.setup(TRIG_PIN, GPIO.OUT)
+GPIO.setup(ECHO_PIN, GPIO.IN)
+GPIO.output(TRIG_PIN, False)
+time.sleep(0.1)
+
+pwmA = GPIO.PWM(ENA, 100)
+pwmB = GPIO.PWM(ENB, 100)
+# --- ΘΕΤΟΥΜΕ ΤΗΝ ΤΑΧΥΤΗΤΑ ΜΙΑ ΦΟΡΑ ΣΤΗΝ ΑΡΧΗ, ΣΤΑΘΕΡΑ! ---
+pwmA.start(80) # Βάζουμε μια καλή, σταθερή ταχύτητα 80%
+pwmB.start(80)
+
+# ============================================================
+# <<< ΕΔΩ ΕΙΝΑΙ ΟΙ ΣΥΝΑΡΤΗΣΕΙΣ ΑΠΟ ΤΟ car1.py ΠΟΥ ΔΟΥΛΕΥΟΥΝ >>>
+# ============================================================
+def forward():
+    GPIO.output(IN1, True)
+    GPIO.output(IN2, False)
+    GPIO.output(IN3, False)
+    GPIO.output(IN4, True)
+
+def turn_right():
+    GPIO.output(IN1, True)
+    GPIO.output(IN2, False)
+    GPIO.output(IN3, True)
+    GPIO.output(IN4, False)
+
+def turn_left():
+    GPIO.output(IN1, False)
+    GPIO.output(IN2, True)
+    GPIO.output(IN3, True)
+    GPIO.output(IN4, False)
+
+def stop():
+    GPIO.output(IN1, False)
+    GPIO.output(IN2, False)
+    GPIO.output(IN3, False)
+    GPIO.output(IN4, False)
+
+def is_soil_dry():
+    return GPIO.input(SOIL_PIN) == GPIO.HIGH
+def get_distance():
+    GPIO.output(TRIG_PIN, True)
+    time.sleep(0.00001)
+    GPIO.output(TRIG_PIN, False)
+
+    start = time.time()
+    timeout = start + 0.03  # 30ms safety timeout
+
+    while GPIO.input(ECHO_PIN) == 0:
+        start = time.time()
+        if time.time() > timeout:
+            return 999  # no echo → assume safe
+
+    while GPIO.input(ECHO_PIN) == 1:
+        stop = time.time()
+        if time.time() > timeout:
+            return 999
+
+    distance = (stop - start) * 17150
+    return distance
+
+def search_randomly():
+    print("    -> Κάνοντας τυχαία κίνηση...")
+
+    # Έλεγχος απόστασης πριν κάθε μικρή κίνηση
+    distance = get_distance()
+    print(f"📏 Random Scan Distance: {distance:.1f} cm")
+
+    if distance < 20:
+        print("🛑 Εμπόδιο! Αποφυγή...")
+        stop()
+        time.sleep(0.2)
+        turn_right()
+        time.sleep(0.4)
+        stop()
+        time.sleep(0.2)
+        return  # βγαίνει από τη συνάρτηση
+
+    # Αν δεν έχει εμπόδιο → κανονική τυχαία κίνηση
+    available_moves = [turn_left, turn_right, forward]
+    move_function = random.choice(available_moves)
+    duration = random.uniform(0.25, 0.6)
+
+    move_function()
+    time.sleep(duration)
+
+    stop()
+    time.sleep(2.0)
+
+
+# ============================================================
+# CAMERA + FACE RECOGNITION (Παραμένει το ίδιο)
+# ============================================================
+face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+recognizer = cv2.face.LBPHFaceRecognizer_create()
+recognizer.read('trainer.yml')
+names = ['None', 'To Onoma Sou']
+MY_ID = 1
+IMAGE_PATH = "/tmp/frame.jpg"
+
+
+
+
+def capture_and_recognize():
+    cmd = ["rpicam-still", "-t", "1", "-o", IMAGE_PATH, "--width", "640", "--height", "480", "--nopreview"]
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not os.path.exists(IMAGE_PATH): return None, False
+    img = cv2.imread(IMAGE_PATH)
+    if img is None: return None, False
+    img = cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    faces = face_cascade.detectMultiScale(gray, 1.3, 5)
+    i_see_you = False
+    for (x, y, w, h) in faces:
+        user_id, confidence = recognizer.predict(gray[y:y+h, x:x+w])
+        if confidence < 80:
+            name = names[user_id]
+            if user_id == MY_ID: i_see_you = True
+        else: name = "Unknown"
+        cv2.rectangle(img, (x, y), (x+w, y+h), (0, 255, 0), 2)
+        cv2.putText(img, name, (x+5, y-5), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
+    return img, i_see_you
+
+# ============================================================
+# MAIN LOOP (Με τις απλές εντολές κίνησης)
+# ============================================================
+print("🤖 To Fito είναι έτοιμο! (με την κίνηση του car1)… Press CTRL+C to exit")
+
+try:
+    while True:
+        # 1. ΕΛΕΓΧΟΣ ΥΓΡΑΣΙΑΣ
+        if not is_soil_dry():
+            print("Zzzz... Είμαι ποτισμένος.")
+            stop()
+            cv2.destroyAllWindows()
+            time.sleep(5)
+            continue
+
+        # --- ΑΝ ΔΙΨΑΕΙ, ΞΕΚΙΝΑΕΙ Η ΔΡΑΣΗ ---
+        print("💧 Διψάω! Ψάχνω...")
+        
+        # 2. ΑΝΑΓΝΩΡΙΣΗ ΜΕ ΚΑΜΕΡΑ
+        img, is_me = capture_and_recognize()
+        
+
+        # 3. ΑΠΟΦΑΣΗ ΚΙΝΗΣΗΣ
+        if is_me:
+            print(f"  😀 Γεια σου {names[MY_ID]}! Έρχομαι!")
+            forward()
+            time.sleep(2)# Απλή εντολή, χωρίς ταχύτητα
+            stop()         # σταματάει αμέσως
+            time.sleep(10)
+            continue
+        else:
+            
+            print("  🤔 Πού είσαι; Σκανάρω...")
+            search_randomly() # Απλή εντολή, χωρίς ταχύτητα
+            
+
+        # 4. ΕΜΦΑΝΙΣΗ ΚΑΜΕΡΑΣ
+        if img is not None:
+            cv2.imshow("Fito Vision", img)
+        
+        if cv2.waitKey(1) & 0xFF == ord("q"):
+            break
+
+except KeyboardInterrupt:
+    pass
+
+stop()
+GPIO.cleanup()
+cv2.destroyAllWindows()
+print("\n🔌 Exiting…")
